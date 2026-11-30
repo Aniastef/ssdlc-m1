@@ -10,11 +10,28 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
 API = "https://models.github.ai/inference/chat/completions"
 DEFAULT_MODEL = "openai/gpt-4.1-mini"
+
+
+class KeepPostRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow redirects but keep POST and the body (urllib would turn it into an empty GET).
+
+    The Authorization header is dropped if the redirect goes to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urllib.parse.urlparse(req.full_url), urllib.parse.urlparse(newurl)
+        print(f"Redirect {code}: {old.netloc}{old.path} -> {new.netloc}{new.path}", file=sys.stderr)
+        keep = {k: v for k, v in req.headers.items()
+                if old.netloc == new.netloc or k.lower() != "authorization"}
+        return urllib.request.Request(newurl, data=req.data, headers=keep, method="POST")
+
+
+OPENER = urllib.request.build_opener(KeepPostRedirect)
 
 
 def model_name():
@@ -41,7 +58,7 @@ def call_model(system, user, max_tokens=3500):
     for attempt in range(3):
         req = urllib.request.Request(API, data=body, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with OPENER.open(req, timeout=120) as resp:
                 status = resp.status
                 ctype = resp.headers.get("Content-Type", "")
                 raw = resp.read().decode("utf-8", errors="replace")
