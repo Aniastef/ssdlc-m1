@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The writer agent starts CI on its own branch with this trigger
+  # (pull requests opened with the built-in token do not start CI by themselves).
+  workflow_dispatch:
 
 # Least privilege: this workflow can only read the repository.
 permissions:
