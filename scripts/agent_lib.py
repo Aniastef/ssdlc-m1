@@ -8,14 +8,18 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
+VERSION = "agent_lib v3"
 API = "https://models.github.ai/inference/chat/completions"
 DEFAULT_MODEL = "openai/gpt-4.1-mini"
+SHOW_HEADERS = ("server", "via", "location", "content-length", "x-github-request-id",
+                "x-ratelimit-remaining", "x-ratelimit-limit", "retry-after")
 
 
 class KeepPostRedirect(urllib.request.HTTPRedirectHandler):
@@ -38,7 +42,57 @@ def model_name():
     return os.environ.get("AGENT_MODEL") or DEFAULT_MODEL
 
 
+def _parse(status, raw):
+    """Return the model text if the response is a valid completion, else None."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if status < 400 and isinstance(data, dict) and data.get("choices"):
+        return data["choices"][0]["message"]["content"]
+    return None
+
+
+def _via_urllib(body, headers):
+    req = urllib.request.Request(API, data=body, headers=headers, method="POST")
+    try:
+        with OPENER.open(req, timeout=120) as resp:
+            status, hdrs = resp.status, resp.headers
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as err:
+        status, hdrs = err.code, err.headers
+        raw = err.read().decode("utf-8", errors="replace")
+    shown = {k: v for k, v in hdrs.items() if k.lower() in SHOW_HEADERS}
+    diag = f"urllib: HTTP {status}, content-type {hdrs.get('Content-Type')!r}, headers {shown}, body {raw[:400]!r}"
+    return status, raw, diag
+
+
+def _via_curl(body, headers):
+    """Same request as in the GitHub docs: curl -L -X POST. Token goes through a temp file, not argv."""
+    with tempfile.TemporaryDirectory() as tmp:
+        hfile, ofile, dfile = (os.path.join(tmp, n) for n in ("h", "o", "d"))
+        with open(hfile, "w") as fh:
+            os.chmod(hfile, 0o600)
+            fh.write("\n".join(f"{k}: {v}" for k, v in headers.items()) + "\n")
+        cmd = ["curl", "-sS", "-L", "-X", "POST", "-H", "@" + hfile, "--data-binary", "@-",
+               "-D", dfile, "-o", ofile, "-w", "%{http_code} %{url_effective}", API]
+        try:
+            done = subprocess.run(cmd, input=body, capture_output=True, timeout=150)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            return 0, "", f"curl could not run: {err}"
+        out = done.stdout.decode().split(" ", 1)
+        status = int(out[0]) if out and out[0].isdigit() else 0
+        final_url = out[1] if len(out) > 1 else "?"
+        raw = open(ofile, encoding="utf-8", errors="replace").read() if os.path.exists(ofile) else ""
+        heads = open(dfile, encoding="utf-8", errors="replace").read() if os.path.exists(dfile) else ""
+        statuses = [ln.strip() for ln in heads.splitlines() if ln.startswith("HTTP/")]
+        diag = (f"curl: HTTP {status}, final url {final_url}, status lines {statuses}, "
+                f"stderr {done.stderr.decode()[:200]!r}, body {raw[:400]!r}")
+        return status, raw, diag
+
+
 def call_model(system, user, max_tokens=3500):
+    print(f"{VERSION}, model {model_name()!r}", file=sys.stderr)
     body = json.dumps({
         "model": model_name(),
         "messages": [
@@ -54,31 +108,17 @@ def call_model(system, user, max_tokens=3500):
         "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
         "X-GitHub-Api-Version": "2022-11-28",
     }
-    last = ""
-    for attempt in range(3):
-        req = urllib.request.Request(API, data=body, headers=headers)
-        try:
-            with OPENER.open(req, timeout=120) as resp:
-                status = resp.status
-                ctype = resp.headers.get("Content-Type", "")
-                raw = resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as err:
-            status = err.code
-            ctype = err.headers.get("Content-Type", "")
-            raw = err.read().decode("utf-8", errors="replace")
-        try:
-            data = json.loads(raw)
-            if status < 400 and data.get("choices"):
-                return data["choices"][0]["message"]["content"]
-        except ValueError:
-            pass
-        # Show what the server really said, without printing any secret.
-        last = f"HTTP {status}, content-type {ctype!r}, model {model_name()!r}, body: {raw[:600]!r}"
-        print(f"Model call failed (attempt {attempt + 1}/3): {last}", file=sys.stderr)
-        if status in (400, 401, 403, 404):
-            break  # retrying will not help
-        time.sleep(5 * (attempt + 1))
-    print("Giving up. Last response: " + last, file=sys.stderr)
+    for attempt in range(2):
+        for method in (_via_urllib, _via_curl):
+            status, raw, diag = method(body, headers)
+            text = _parse(status, raw)
+            if text is not None:
+                return text
+            print(f"Model call failed (round {attempt + 1}): {diag}", file=sys.stderr)
+            if status in (400, 401, 403, 404, 422):
+                sys.exit(2)  # retrying will not help
+        time.sleep(5)
+    print("Giving up after urllib and curl.", file=sys.stderr)
     sys.exit(2)
 
 
