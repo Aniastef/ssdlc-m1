@@ -21,13 +21,12 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-      models: read
     env:
       GH_TOKEN: ${{ github.token }}
-      GITHUB_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       PR_NUMBER: ${{ inputs.pr_number }}
       AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+      AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Checkout

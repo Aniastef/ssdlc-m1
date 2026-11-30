@@ -22,23 +22,22 @@ jobs:
       vars.AGENTS_ENABLED != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Least privilege: the token may write branches and pull requests, and read models.
+    # Least privilege: the token may write branches and pull requests. No other rights.
     # The ruleset on main blocks it from pushing to main.
     permissions:
       contents: write
       pull-requests: write
       issues: write
       actions: write
-      models: read
     env:
       GH_TOKEN: ${{ github.token }}
-      GITHUB_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       ISSUE_NUMBER: ${{ github.event.issue.number }}
       ISSUE_TITLE: ${{ github.event.issue.title }}
       ISSUE_BODY: ${{ github.event.issue.body }}
       TRIGGERED_BY: ${{ github.event.sender.login }}
       AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+      AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       BRANCH: agent/issue-${{ github.event.issue.number }}
     steps:
